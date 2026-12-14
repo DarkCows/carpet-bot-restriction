@@ -16,6 +16,10 @@ Spawning the same managed bot again restores its inventory and saved state. `/pl
 
 To enable `/player` for non-operators, run `/carpet commandPlayer true`, or use `/carpet setDefault commandPlayer true` to keep it enabled after restart.
 
+### Carpet Bot Relog
+
+[Carpet Bot Relog](https://modrinth.com/mod/carpet-bot-relog) is optional. When it respawns a bot after death, the bot keeps its owner and still counts toward that owner's limit. Shadows stay shadows and do not take a slot. Use `/player <name> kill` to remove a bot instead of respawning it. `removeOnDisconnect` still removes a player's bots when they leave.
+
 ### Settings
 
 Settings are saved in `config/carpetbotrestriction/config.toml`. These commands require `carpetbotrestriction.config` (op level 3 by default).

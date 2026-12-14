@@ -10,7 +10,10 @@ import net.minecraft.commands.CommandSource;
 import net.minecraft.commands.ServerPlayerSuggestionContext;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.network.DisconnectionDetails;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.protocol.game.ServerboundClientCommandPacket;
+import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
 import net.minecraft.server.players.NameAndId;
 import net.minecraft.server.permissions.PermissionSet;
 import net.minecraft.world.phys.Vec3;
@@ -90,11 +93,14 @@ public final class BotSpawnGameTest {
             test.assertTrue(playerList.canPlayerLogin(address, NameAndId.createOffline(botName)) != null, "Reserved name can log in");
             test.assertTrue(playerList.canPlayerLogin(address, new NameAndId(bot.getUUID(), "OtherName")) != null,
                     "Managed UUID can log in under another name");
+            respawn(test, (EntityPlayerMPFake) bot);
+            test.assertTrue(BotRoster.get(server).isOwner(bot.getUUID(), requester.getUUID()),
+                    "A respawned managed bot lost its owner");
             String nextName = BotRoster.get(server).available(server, requester.getUUID()).getFirst();
             server.getCommands().performPrefixedCommand(nonOp, "player " + nextName + " spawn");
-            test.assertTrue(output.messages.stream().anyMatch(text -> text.contains("cannot have more than 1 bots")),
-                    "The managed farm bypassed the per-player limit");
-            bot.kill(test.getLevel());
+            test.assertTrue(output.messages.getLast().contains("cannot have more than 1 bots"),
+                    "The respawned managed bot did not count toward the per-player limit");
+            server.getCommands().performPrefixedCommand(nonOp, "player " + botName + " kill");
         }).thenWaitUntil(() -> test.assertTrue(playerList.getPlayerByName(botName) == null, "Bot was not removed"))
                 .thenExecute(() -> server.getCommands().performPrefixedCommand(nonOp, "player " + botName + " spawn"))
                 .thenWaitUntil(() -> test.assertTrue(playerList.getPlayerByName(botName) instanceof EntityPlayerMPFake,
@@ -114,25 +120,46 @@ public final class BotSpawnGameTest {
         }).thenWaitUntil(() -> test.assertTrue(playerList.getPlayer(ordinaryProfile.id()) instanceof EntityPlayerMPFake,
                 "Ordinary Carpet spawn did not work after granting permission"))
                 .thenExecute(() -> {
-            var ordinaryBot = playerList.getPlayer(ordinaryProfile.id());
-            test.assertTrue(BotRoster.get(server).isOwner(ordinaryBot.getUUID(), requester.getUUID()),
-                    "An ordinary bot did not retain its owner");
             allowOrdinary.set(false);
-            ordinaryBot.kill(test.getLevel());
+            respawn(test, (EntityPlayerMPFake) playerList.getPlayer(ordinaryProfile.id()));
+            test.assertTrue(BotRoster.get(server).isOwner(ordinaryProfile.id(), requester.getUUID()),
+                    "A respawned ordinary bot lost its owner");
+            server.getCommands().performPrefixedCommand(nonOp, "player " + ordinaryName + " kill");
         }).thenWaitUntil(() -> test.assertTrue(playerList.getPlayer(ordinaryProfile.id()) == null, "Ordinary bot was not removed"))
                 .thenExecute(() -> {
             server.getCommands().performPrefixedCommand(nonOp, "player " + ordinaryName + " spawn");
             test.assertTrue(output.messages.getLast().contains("not allowed to spawn non-managed bots"),
                     "Revoking permission did not block new ordinary spawns: " + output.messages);
             server.getCommands().performPrefixedCommand(source, "cbr defaultMaxBots 1");
-            var bot = playerList.getPlayerByName(botName);
             server.getCommands().performPrefixedCommand(nonOp, "player " + requester.getGameProfile().name() + " shadow");
             test.assertTrue(playerList.getPlayer(requester.getUUID()) instanceof EntityPlayerMPFake shadow && shadow.isAShadow,
                     "Shadow did not spawn at the ordinary bot limit: " + output.messages);
-            bot.kill(test.getLevel());
+            respawn(test, (EntityPlayerMPFake) playerList.getPlayer(requester.getUUID()));
+            test.assertTrue(((EntityPlayerMPFake) playerList.getPlayer(requester.getUUID())).isAShadow,
+                    "The replacement bot lost its shadow status");
             playerList.getPlayer(requester.getUUID()).kill(test.getLevel());
-        }).thenWaitUntil(() -> test.assertTrue(playerList.getPlayerByName(botName) == null, "Bot was not removed"))
+            // The mock connection does not process Carpet's queued duplicate-login disconnect during the test.
+            requester.connection.onDisconnect(new DisconnectionDetails(Component.literal("GameTest owner disconnected")));
+        }).thenWaitUntil(() -> test.assertTrue(playerList.getPlayerByName(botName) == null,
+                "The bot was not removed when its owner disconnected"))
                 .thenSucceed();
+    }
+
+    private static void respawn(GameTestHelper test, EntityPlayerMPFake bot) {
+        var playerList = bot.level().getServer().getPlayerList();
+        if (FabricLoader.getInstance().isModLoaded("carpetbotrelog")) {
+            // Newly placed players are immune to damage until the client signals that it has loaded.
+            bot.connection.handleAcceptPlayerLoad(new ServerboundPlayerLoadedPacket());
+            bot.hurtServer(bot.level(), bot.damageSources().genericKill(), Float.MAX_VALUE);
+        } else {
+            // Exercise the same respawn path even without the optional mod.
+            bot.setHealth(0);
+            bot.connection.handleClientCommand(
+                    new ServerboundClientCommandPacket(ServerboundClientCommandPacket.Action.PERFORM_RESPAWN));
+        }
+        var replacement = playerList.getPlayer(bot.getUUID());
+        test.assertTrue(replacement instanceof EntityPlayerMPFake && replacement != bot && replacement.isAlive(),
+                "Respawn did not replace " + bot.getGameProfile().name() + " with a living bot of the same UUID");
     }
 
     private static final class CapturedOutput implements CommandSource {

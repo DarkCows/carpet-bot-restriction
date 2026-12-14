@@ -1,5 +1,6 @@
 package carpetbotrestriction.mixin;
 
+import carpet.patches.EntityPlayerMPFake;
 import carpetbotrestriction.BotRoster;
 import net.minecraft.network.Connection;
 import net.minecraft.network.chat.Component;
@@ -8,6 +9,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.CommonListenerCookie;
 import net.minecraft.server.players.PlayerList;
 import net.minecraft.server.players.NameAndId;
+import net.minecraft.world.entity.Entity;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
@@ -44,6 +46,15 @@ public abstract class PlayerListMixin implements BotRoster.Access {
     @Inject(method = "placeNewPlayer", at = @At("RETURN"))
     private void cbr$recordJoin(Connection connection, ServerPlayer player, CommonListenerCookie cookie, CallbackInfo ci) {
         cbr$roster.afterPlacement(getServer(), player);
+    }
+
+    @Inject(method = "respawn", at = @At("RETURN"))
+    private void cbr$preserveShadow(ServerPlayer player, boolean keepEverything, Entity.RemovalReason reason,
+            CallbackInfoReturnable<ServerPlayer> cir) {
+        // Respawn (including Carpet Bot Relog) keeps the UUID and roster entry but replaces the entity.
+        if (player instanceof EntityPlayerMPFake oldBot && cir.getReturnValue() instanceof EntityPlayerMPFake newBot) {
+            newBot.isAShadow = oldBot.isAShadow;
+        }
     }
 
     @Inject(method = "remove", at = @At("RETURN"))
