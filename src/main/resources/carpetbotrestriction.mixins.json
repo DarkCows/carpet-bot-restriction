@@ -1,11 +1,12 @@
 {
   "required": true,
   "package": "carpetbotrestriction.mixin",
-  "compatibilityLevel": "JAVA_25",
+  "compatibilityLevel": "JAVA_21",
   "mixins": [
     "EntityPlayerMPFakeMixin",
     "PlayerCommandMixin",
-    "PlayerListMixin"
+    "ServerPlayerEntityMixin",
+    "ServerPlayNetworkHandlerMixin"
   ],
   "injectors": {
     "defaultRequire": 1

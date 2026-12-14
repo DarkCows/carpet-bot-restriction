@@ -1,82 +1,90 @@
 package carpetbotrestriction.mixin;
 
 import carpet.patches.EntityPlayerMPFake;
-import carpetbotrestriction.BotRoster;
 import carpetbotrestriction.CarpetBotRestriction;
-import com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod;
-import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
-import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
+
 import com.mojang.authlib.GameProfile;
-import net.minecraft.commands.CommandSourceStack;
-import net.minecraft.resources.ResourceKey;
+import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
+import me.lucko.fabric.api.permissions.v0.Permissions;
+import net.minecraft.network.packet.c2s.common.SyncedClientOptions;
+import net.minecraft.registry.RegistryKey;
 import net.minecraft.server.MinecraftServer;
-import net.minecraft.world.level.GameType;
-import net.minecraft.world.level.Level;
-import net.minecraft.world.phys.Vec3;
+import net.minecraft.server.network.ServerPlayerEntity;
+import net.minecraft.server.world.ServerWorld;
+import net.minecraft.util.math.Vec3d;
+import net.minecraft.world.GameMode;
+import net.minecraft.world.World;
+import org.jetbrains.annotations.NotNull;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executor;
-import java.util.function.BiConsumer;
 import java.util.UUID;
 
-@Mixin(value = EntityPlayerMPFake.class, remap = false)
-public abstract class EntityPlayerMPFakeMixin {
-    @WrapMethod(method = "createFake")
-    private static boolean cbr$useManagedIdentity(String name, MinecraftServer server, Vec3 position, double yaw,
-            double pitch, ResourceKey<Level> dimension, GameType gameType, boolean flying, Operation<Boolean> original) {
-        if (!CarpetBotRestriction.config().managedBots()) {
-            return original.call(name, server, position, yaw, pitch, dimension, gameType, flying);
+@Mixin(EntityPlayerMPFake.class)
+public class EntityPlayerMPFakeMixin extends ServerPlayerEntity {
+
+    public EntityPlayerMPFakeMixin(MinecraftServer server, ServerWorld world, GameProfile profile, SyncedClientOptions clientOptions) {
+        super(server, world, profile, clientOptions);
+    }
+
+    /**
+     * When an EntityPlayerMPFake is created, register it with the player who created it
+     */
+    @Inject(
+            method = "<init>",
+            at = @At("TAIL"),
+            remap = false
+    )
+    private void registerBotOnCreate(MinecraftServer server, ServerWorld world, GameProfile profile, SyncedClientOptions cli, boolean shadow, CallbackInfo ci) {
+        // Skip shadow players - they're clones of real players
+        if (shadow) return;
+        
+        ServerPlayerEntity player = CarpetBotRestriction.CREATE_BOT_SOURCE.getPlayer();
+        if (player == null) return;
+        
+        UUID playerID = player.getUuid();
+        UUID botID = profile.id();
+        
+        ObjectOpenHashSet<UUID> players;
+        if (!CarpetBotRestriction.PLAYERS.containsKey(playerID)) {
+            players = new ObjectOpenHashSet<>();
+            CarpetBotRestriction.PLAYERS.put(playerID, players);
         }
-        GameProfile profile;
-        try {
-            profile = BotRoster.get(server).claim(server, name);
-        } catch (BotRoster.SpawnDenied denied) {
-            var source = BotRoster.spawnSource();
-            if (source != null) throw denied;
-            CarpetBotRestriction.LOGGER.warn("Blocked Carpet bot spawn: {}", denied.getMessage());
-            return false;
+        else {
+            players = CarpetBotRestriction.PLAYERS.get(playerID);
         }
-        return ScopedValue.where(BotRoster.MANAGED_PROFILE, profile)
-                .call(() -> original.call(name, server, position, yaw, pitch, dimension, gameType, flying));
+        players.add(botID);
+        CarpetBotRestriction.BOTS.put(botID, playerID);
+        CarpetBotRestriction.LOGGER.debug("Assigned bot {} (UUID: {}) to player {}.", profile.name(), botID, player.getName());
     }
 
-    @WrapOperation(method = "createFake", at = @At(value = "INVOKE", target =
-            "Lnet/minecraft/server/players/OldUsersConverter;convertMobOwnerIfNecessary(Lnet/minecraft/server/MinecraftServer;Ljava/lang/String;)Ljava/util/UUID;"))
-    private static UUID cbr$skipAccountUuidLookup(MinecraftServer server, String name, Operation<UUID> original) {
-        GameProfile managed = BotRoster.managedProfile();
-        return managed != null ? managed.id() : original.call(server, name);
-    }
-
-    @WrapOperation(method = "createFake", at = @At(value = "INVOKE", target =
-            "Lcarpet/patches/EntityPlayerMPFake;fetchGameProfile(Lnet/minecraft/server/MinecraftServer;Ljava/util/UUID;)Ljava/util/concurrent/CompletableFuture;"))
-    private static CompletableFuture<GameProfile> cbr$skipAccountProfileLookup(MinecraftServer server, UUID id,
-            Operation<CompletableFuture<GameProfile>> original) {
-        GameProfile managed = BotRoster.managedProfile();
-        return managed != null ? CompletableFuture.completedFuture(managed) : original.call(server, id);
-    }
-
-    @WrapOperation(method = "createFake", at = @At(value = "INVOKE", target =
-            "Ljava/util/concurrent/CompletableFuture;whenCompleteAsync(Ljava/util/function/BiConsumer;Ljava/util/concurrent/Executor;)Ljava/util/concurrent/CompletableFuture;"))
-    private static CompletableFuture<GameProfile> cbr$carrySpawnSource(CompletableFuture<GameProfile> future,
-            BiConsumer<GameProfile, Throwable> callback, Executor executor, Operation<CompletableFuture<GameProfile>> original) {
-        CommandSourceStack source = BotRoster.spawnSource();
-        BiConsumer<GameProfile, Throwable> guarded = (profile, failure) -> {
-            try {
-                if (source == null) {
-                    callback.accept(profile, failure);
-                } else {
-                    ScopedValue.where(BotRoster.SPAWN_SOURCE, source).run(() -> callback.accept(profile, failure));
-                }
-            } catch (BotRoster.SpawnDenied denied) {
-                if (source == null) {
-                    CarpetBotRestriction.LOGGER.warn("Blocked Carpet bot spawn: {}", denied.getMessage());
-                } else {
-                    CarpetBotRestriction.error(source, denied.getMessage());
-                }
-            }
-        };
-        return original.call(future, guarded, executor);
+    /**
+     * Before spawning a bot, check if the player is allowed to create it
+     * (e.g., bot cannot impersonate a real player who has logged in)
+     */
+    @Inject(
+            method = "createFake",
+            at = @At("HEAD"),
+            cancellable = true,
+            remap = false
+    )
+    private static void checkIfBotCreateAllowed(
+            String username, MinecraftServer server, Vec3d pos, double yaw, double pitch,
+            RegistryKey<World> dimensionId, GameMode gamemode, boolean flying,
+            @NotNull CallbackInfoReturnable<Boolean> cir) {
+        ServerPlayerEntity player = CarpetBotRestriction.CREATE_BOT_SOURCE.getPlayer();
+        if (player == null) return;
+        
+        // Check if the bot about to be spawned is a real player that has logged onto the server
+        UUID offlineBotID = net.minecraft.util.Uuids.getOfflinePlayerUuid(username);
+        if (!Permissions.check(CarpetBotRestriction.CREATE_BOT_SOURCE, "carpetbotrestriction.admin.create_real", 2) && CarpetBotRestriction.REAL_PLAYERS.contains(offlineBotID)) {
+            CarpetBotRestriction.error(CarpetBotRestriction.CREATE_BOT_SOURCE, "You cannot create a bot with this name - it belongs to a real player.");
+            cir.setReturnValue(false);
+            cir.cancel();
+        }
     }
 }
+
