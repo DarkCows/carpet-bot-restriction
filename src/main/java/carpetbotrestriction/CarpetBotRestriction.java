@@ -1,140 +1,143 @@
 package carpetbotrestriction;
 
-import com.mojang.brigadier.arguments.BoolArgumentType;
-import com.mojang.brigadier.arguments.IntegerArgumentType;
-import it.unimi.dsi.fastutil.objects.*;
+import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import me.lucko.fabric.api.permissions.v0.Permissions;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
+import net.fabricmc.fabric.api.permission.v1.PermissionContext;
+import net.fabricmc.fabric.api.permission.v1.PermissionPredicates;
 import net.fabricmc.loader.api.FabricLoader;
-import net.minecraft.command.argument.EntityArgumentType;
-import net.minecraft.server.command.ServerCommandSource;
-import net.minecraft.server.network.ServerPlayerEntity;
-import net.minecraft.text.Style;
-import net.minecraft.text.Text;
-import net.minecraft.text.TextColor;
-import org.jetbrains.annotations.NotNull;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.arguments.BooleanArgument;
+import net.minecraft.commands.arguments.EntityArgument;
+import net.minecraft.commands.arguments.IntegerArgument;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.permissions.PermissionLevel;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import java.io.*;
-import java.nio.file.Files;
+import java.io.IOException;
 import java.nio.file.Path;
-import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
-
-import static net.minecraft.server.command.CommandManager.*;
+import static net.minecraft.commands.Commands.argument;
+import static net.minecraft.commands.Commands.literal;
 
 public class CarpetBotRestriction implements ModInitializer {
 	public static final String MOD_ID = "carpetbotrestriction";
-	public static CBRConfig CONFIG;
-	public static final Object2ObjectOpenHashMap<UUID, ObjectOpenHashSet<UUID>> PLAYERS = new Object2ObjectOpenHashMap<>();
-	public static final Object2ObjectOpenHashMap<UUID, UUID> BOTS = new Object2ObjectOpenHashMap<>();
-	// Used to track player that tried to create a bot
-	public static ServerCommandSource CREATE_BOT_SOURCE;
+	private static CBRConfig config;
 	public static final Logger LOGGER = LoggerFactory.getLogger(MOD_ID);
-	// File to store UUIDs of real players to prevent them from being used as bots
-	public static final ObjectOpenHashSet<UUID> REAL_PLAYERS = new ObjectOpenHashSet<>();
 	@Override
 	public void onInitialize() {
 		Path path = FabricLoader.getInstance().getConfigDir().resolve("carpetbotrestriction/config.toml");
 		try {
-			Files.createDirectories(path.getParent());
+			config = CBRConfig.load(path);
 		} catch (IOException e) {
-			CarpetBotRestriction.LOGGER.error("Failed to create directory", e);
-		}
-		CONFIG = new CBRConfig(path.toString());
-		if (Files.notExists(path)) {
-			defaultConfig();
-			CONFIG.save();
-		}
-		else {
-			try {
-				CONFIG.load();
-			}
-			catch (Exception e) {
-				CONFIG.clear();
-				defaultConfig();
-				CONFIG.save();
-			}
-		}
-		path = FabricLoader.getInstance().getConfigDir().resolve("carpetbotrestriction/real_player_uuids.txt");
-		if (Files.exists(path)) {
-			try (BufferedReader in = Files.newBufferedReader(path)) {
-				String line;
-				while ((line = in.readLine()) != null) {
-					REAL_PLAYERS.add(UUID.fromString(line.trim()));
-				}
-			}
-			catch (IOException e) {
-				CarpetBotRestriction.LOGGER.error(e.toString());
-			}
+			throw new IllegalStateException("Cannot load Carpet Bot Restriction config at " + path + ": " + e.getMessage(), e);
 		}
 		CommandRegistrationCallback.EVENT.register((dispatcher, registry, environment) -> {
 			dispatcher.register(literal("cbr")
-				.requires(Permissions.require("carpetbotrestriction.config", 3))
-				.then(literal("defaultMaxBots")
-					.then(argument("defaultMaxBots", IntegerArgumentType.integer())
+				.then(literal("bots").executes(context -> listBots(context.getSource())))
+				.then(configCommand("defaultMaxBots")
+					.then(argument("defaultMaxBots", IntegerArgument.integer(0))
 						.executes(context -> {
-							int value = IntegerArgumentType.getInteger(context, "defaultMaxBots");
-							if (value < 0) {
-								CarpetBotRestriction.error(context.getSource(),"Number must be >= 0.");
-								return 0;
-							}
-							CONFIG.set("defaultMaxBots", value);
-							CompletableFuture.runAsync(() -> CONFIG.save());
-							CarpetBotRestriction.say(context.getSource(), "Set defaultMaxBots to " + value);
-							return 1;
+							int value = IntegerArgument.getInteger(context, "defaultMaxBots");
+							return saveConfig(context.getSource(), () -> config.setDefaultMaxBots(value),
+									"Set defaultMaxBots to " + value);
 						})))
-				.then(literal("removeOnDisconnect")
-					.then(argument("removeOnDisconnect", BoolArgumentType.bool())
+				.then(configCommand("removeOnDisconnect")
+					.then(argument("removeOnDisconnect", BooleanArgument.bool())
 						.executes(context -> {
-							boolean value = BoolArgumentType.getBool(context, "removeOnDisconnect");
-							CONFIG.set("removeOnDisconnect", value);
-							CompletableFuture.runAsync(() -> CONFIG.save());
-							CarpetBotRestriction.say(context.getSource(), "Set removeOnDisconnect to " + value);
-							return 1;
+							boolean value = BooleanArgument.getBool(context, "removeOnDisconnect");
+							return saveConfig(context.getSource(), () -> config.setRemoveOnDisconnect(value),
+									"Set removeOnDisconnect to " + value);
 						})))
-				.then(literal("player")
-					.then(argument("player", EntityArgumentType.player())
+				.then(configCommand("managedBots")
+					.then(argument("managedBots", BooleanArgument.bool())
+						.executes(context -> {
+							boolean value = BooleanArgument.getBool(context, "managedBots");
+							return saveConfig(context.getSource(), () -> config.setManagedBots(value),
+									"Set managedBots to " + value + " for new spawns.");
+						})))
+				.then(configCommand("player")
+					.then(argument("player", EntityArgument.player())
 						.then(literal("maxBots")
 							.then(literal("set")
-								.then(argument("maxBots", IntegerArgumentType.integer())
+								.then(argument("maxBots", IntegerArgument.integer(0))
 								.executes(context -> {
-									ServerPlayerEntity player = EntityArgumentType.getPlayer(context, "player");
-									int value = IntegerArgumentType.getInteger(context, "maxBots");
-									if (value < 0) {
-										CarpetBotRestriction.error(context.getSource(), "Number must be >= 0.");
-										return 0;
-									}
-									CONFIG.set(String.format("%s.maxBots", player.getUuid().toString()), value);
-									CompletableFuture.runAsync(() -> CONFIG.save());
-									CarpetBotRestriction.say(context.getSource(), String.format("Set player %s's maxBots to %d", player.getGameProfile().name(), value));
-									return 1;
+									ServerPlayer player = EntityArgument.getPlayer(context, "player");
+									int value = IntegerArgument.getInteger(context, "maxBots");
+									return saveConfig(context.getSource(), () -> config.setMaxBots(player.getUUID(), value),
+											"Set player %s's maxBots to %d".formatted(player.getGameProfile().name(), value));
 								})))
 							.then(literal("unset")
 							.executes(context -> {
-								ServerPlayerEntity player = EntityArgumentType.getPlayer(context, "player");
-								CONFIG.remove(String.format("%s.maxBots", player.getUuid().toString()));
-								CompletableFuture.runAsync(() -> CONFIG.save());
-								CarpetBotRestriction.say(context.getSource(), String.format("Unset %s's maxBots to default value", player.getGameProfile().name()));
-								return 1;
+								ServerPlayer player = EntityArgument.getPlayer(context, "player");
+								return saveConfig(context.getSource(), () -> config.unsetMaxBots(player.getUUID()),
+										"Unset %s's maxBots to default value".formatted(player.getGameProfile().name()));
 							}))))));});
 
 	}
 
-	private static void defaultConfig() {
-		// Default maximum amount of bots per player (unless specified otherwise)
-		CONFIG.set("defaultMaxBots", 2);
-		// By default, when a player disconnects their bots will not be removed
-		CONFIG.set("removeBotsOnDisconnect", false);
+	private static LiteralArgumentBuilder<CommandSourceStack> configCommand(String name) {
+		return literal(name).requires(PermissionPredicates.custom(context -> {
+			CommandSourceStack source = context.get(PermissionContext.COMMAND_SOURCE_STACK);
+			if (source != null) {
+				return Permissions.check(source, "carpetbotrestriction.config", PermissionLevel.ADMINS);
+			}
+			if (context.get(PermissionContext.ENTITY) instanceof ServerPlayer player) {
+				return Permissions.check(player, "carpetbotrestriction.config", PermissionLevel.ADMINS);
+			}
+			return context.permissionLevel().isEqualOrHigherThan(PermissionLevel.ADMINS);
+		}, false));
 	}
 
-	public static void say(@NotNull ServerCommandSource source, String message) {
-		source.sendMessage(Text.literal("[Carpet Bot Restriction] ").setStyle(Style.EMPTY.withColor(TextColor.fromRgb(0xF07F1D))).append(Text.literal(message)));
+	private static int listBots(CommandSourceStack source) {
+		if (!config.managedBots()) {
+			error(source, "Managed bots are disabled on this server.");
+			return 0;
+		}
+		BotRoster roster = BotRoster.get(source.getServer());
+		String denial = roster.spawnDenial(source);
+		if (denial != null) {
+			error(source, denial);
+			return 0;
+		}
+		ServerPlayer player = source.getPlayer();
+		var names = roster.available(source.getServer(), player == null ? null : player.getUUID());
+		if (names.isEmpty()) {
+			error(source, "The managed bot registry is unavailable.");
+			return 0;
+		}
+		say(source, "Available bots: " + String.join(", ", names) + ". Use /player <name> spawn.");
+		return names.size();
 	}
 
-	public static void error(@NotNull ServerCommandSource source, String message) {
-		source.sendError(Text.literal("[Carpet Bot Restriction] ").append(Text.literal(message)));
+	public static CBRConfig config() {
+		return config;
+	}
+
+	private static int saveConfig(CommandSourceStack source, ConfigEdit edit, String message) {
+		try {
+			edit.save();
+		} catch (IOException e) {
+			LOGGER.error("Could not save Carpet Bot Restriction config", e);
+			error(source, "Could not save the config. No settings were changed; see the server log.");
+			return 0;
+		}
+		say(source, message);
+		return 1;
+	}
+
+	@FunctionalInterface
+	private interface ConfigEdit {
+		void save() throws IOException;
+	}
+
+	public static void say(CommandSourceStack source, String message) {
+		source.sendSuccess(() -> Component.literal("[Carpet Bot Restriction] ").withColor(0xF07F1D).append(message), false);
+	}
+
+	public static void error(CommandSourceStack source, String message) {
+		source.sendFailure(Component.literal("[Carpet Bot Restriction] " + message));
 	}
 }
