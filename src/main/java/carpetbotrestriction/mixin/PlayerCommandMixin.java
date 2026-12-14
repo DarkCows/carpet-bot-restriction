@@ -33,7 +33,6 @@ public abstract class PlayerCommandMixin {
     private static SuggestionProvider<CommandSourceStack> cbr$suggestBotNames(ServerOnlyCustomSuggestion vanilla,
             Operation<SuggestionProvider<CommandSourceStack>> original) {
         ServerOnlyCustomSuggestion managed = (server, context, builder) -> {
-            if (!CarpetBotRestriction.config().managedBots()) return vanilla.generate(server, context, builder);
             ServerPlayer requester = context.getSource().entity() instanceof ServerPlayer player ? player : null;
             UUID owner = requester == null ? null : requester.getUUID();
             var names = new LinkedHashSet<>(List.of(server.getPlayerNames()));
@@ -71,12 +70,16 @@ public abstract class PlayerCommandMixin {
     private static void cbr$checkSpawnPermission(CommandContext<CommandSourceStack> context, CallbackInfoReturnable<Boolean> cir) {
         CommandSourceStack source = context.getSource();
         BotRoster roster = BotRoster.get(source.getServer());
+        String name = StringArgument.getString(context, "player");
+        boolean managed = BotRoster.isManagedName(name);
         String denial = roster.spawnDenial(source);
-        if (denial == null) denial = roster.managedSpawnDenial(source, StringArgument.getString(context, "player"));
+        if (denial == null) {
+            denial = managed ? roster.managedSpawnDenial(source, name) : BotRoster.ordinarySpawnDenial(source);
+        }
         if (denial != null) {
             CarpetBotRestriction.error(source, denial);
             cir.setReturnValue(true);
-        } else if (CarpetBotRestriction.config().managedBots()) {
+        } else if (managed) {
             // Managed names never go through Carpet's Mojang/name-cache lookup.
             cir.setReturnValue(false);
         }

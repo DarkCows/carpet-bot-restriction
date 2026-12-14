@@ -25,11 +25,9 @@ class CBRConfigTest {
         config.setDefaultMaxBots(4);
         config.setMaxBots(player, 0);
         config.setRemoveOnDisconnect(true);
-        config.setManagedBots(false);
         config = CBRConfig.load(path);
         assertEquals(0, config.maxBots(player));
         assertTrue(config.removeOnDisconnect());
-        assertFalse(config.managedBots());
         config.unsetMaxBots(player);
         assertEquals(4, CBRConfig.load(path).maxBots(player));
     }
@@ -38,7 +36,7 @@ class CBRConfigTest {
     void keepsLegacySettingsAndPreservesCommentsAndUnknownEntries() throws IOException {
         Path path = directory.resolve("config.toml");
         Files.writeString(path, "# Local settings\nremoveBotsOnDisconnect=true\n"
-                + "custom=\"unchanged # literal\"\ndefaultMaxBots = 3 # default limit\n");
+                + "custom=\"unchanged # literal\"\nmanagedBots=false\ndefaultMaxBots = 3 # default limit\n");
         var config = CBRConfig.load(path);
         assertTrue(config.removeOnDisconnect());
         config.setDefaultMaxBots(5);
@@ -46,6 +44,7 @@ class CBRConfigTest {
         String saved = Files.readString(path);
         assertTrue(saved.contains("# Local settings"));
         assertTrue(saved.contains("custom=\"unchanged # literal\""));
+        assertTrue(saved.contains("managedBots=false"));
         assertTrue(saved.contains("defaultMaxBots=5 # default limit"));
         assertFalse(CBRConfig.load(path).removeOnDisconnect());
     }
@@ -73,8 +72,6 @@ class CBRConfigTest {
         Files.createFile(path.resolve("cannot-replace"));
 
         assertThrows(IOException.class, () -> config.setDefaultMaxBots(42));
-        assertThrows(IOException.class, () -> config.setManagedBots(false));
-        assertTrue(config.managedBots());
         assertEquals(2, config.maxBots(UUID.randomUUID()));
         assertTrue(Files.isRegularFile(path.resolve("cannot-replace")));
         assertEquals(2, CBRConfig.load(directory.resolve("previous.toml")).maxBots(UUID.randomUUID()));

@@ -44,7 +44,7 @@ public final class BotRoster {
     }
 
     public List<String> available(MinecraftServer server, UUID owner) {
-        if (!CarpetBotRestriction.config().managedBots() || storageFailed) return List.of();
+        if (storageFailed) return List.of();
         try {
             return farm(server).available(owner, name -> isInUse(server, name));
         } catch (IOException e) {
@@ -53,11 +53,19 @@ public final class BotRoster {
         }
     }
 
+    public static boolean isManagedName(String name) {
+        return BotFarm.reservedName(name);
+    }
+
+    public static String ordinarySpawnDenial(CommandSourceStack source) {
+        if (source != null && Permissions.check(source, "carpetbotrestriction.user.spawn_unmanaged", source.getPlayer() == null)) {
+            return null;
+        }
+        return "You are not allowed to spawn non-managed bots. Use /cbr bots to see available managed names.";
+    }
+
     public String managedSpawnDenial(CommandSourceStack source, String name) {
         MinecraftServer server = source.getServer();
-        if (!CarpetBotRestriction.config().managedBots()) {
-            return BotFarm.reservedName(name) ? "Managed bot names are reserved." : null;
-        }
         try {
             return farm(server).canClaim(name, ownerOf(source), candidate -> isInUse(server, candidate))
                     ? null : "That bot is not available to you. Use /cbr bots to see available names.";
@@ -131,13 +139,15 @@ public final class BotRoster {
 
         try {
             BotFarm.Bot managed = farm(server).find(id);
-            if (CarpetBotRestriction.config().managedBots()) {
+            if (isManagedName(player.getGameProfile().name())) {
                 if (managed == null || !managed.profile().name().equals(player.getGameProfile().name())
                         || source == null || !Objects.equals(managed.owner(), ownerOf(source))) {
                     throw new SpawnDenied("This bot does not match a managed identity owned by the requester.");
                 }
-            } else if (managed != null || BotFarm.reservedName(player.getGameProfile().name())) {
-                throw new SpawnDenied("Managed bot identities are reserved.");
+            } else {
+                if (managed != null) throw new SpawnDenied("Managed bot identities are reserved.");
+                String denial = ordinarySpawnDenial(source);
+                if (denial != null) throw new SpawnDenied(denial);
             }
             if (!identities(server).reserveBot(id, server.getWorldPath(LevelResource.PLAYER_DATA_DIR),
                     server.getWorldPath(LevelResource.ROOT).resolve("playerdata"))) {

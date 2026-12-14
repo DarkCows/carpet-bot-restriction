@@ -17,7 +17,6 @@ public final class CBRConfig {
     private static final String DEFAULT_MAX = "defaultMaxBots";
     private static final String REMOVE = "removeOnDisconnect";
     private static final String LEGACY_REMOVE = "removeBotsOnDisconnect";
-    private static final String MANAGED = "managedBots";
     private static final String MAX_SUFFIX = ".maxBots";
 
     private final Path path;
@@ -31,7 +30,7 @@ public final class CBRConfig {
         } catch (NoSuchFileException e) {
             if (!Files.notExists(path)) throw e;
             var config = new CBRConfig(path, List.of());
-            config.commit(List.of(DEFAULT_MAX + "=" + config.settings.defaultMaxBots, REMOVE + "=false", MANAGED + "=true"));
+            config.commit(List.of(DEFAULT_MAX + "=" + config.settings.defaultMaxBots, REMOVE + "=false"));
             return config;
         }
         return new CBRConfig(path, lines);
@@ -51,20 +50,12 @@ public final class CBRConfig {
         return settings.removeOnDisconnect;
     }
 
-    public boolean managedBots() {
-        return settings.managedBots;
-    }
-
     public void setDefaultMaxBots(int value) throws IOException {
         update(DEFAULT_MAX, Integer.toString(value));
     }
 
     public void setRemoveOnDisconnect(boolean value) throws IOException {
         update(REMOVE, Boolean.toString(value));
-    }
-
-    public void setManagedBots(boolean value) throws IOException {
-        update(MANAGED, Boolean.toString(value));
     }
 
     public void setMaxBots(UUID player, int value) throws IOException {
@@ -107,7 +98,6 @@ public final class CBRConfig {
         int defaultMax = 2;
         Boolean remove = null;
         boolean legacyRemove = false;
-        boolean managed = true;
         Map<UUID, Integer> overrides = new HashMap<>();
         Set<String> seen = new HashSet<>();
         for (int i = 0; i < lines.size(); i++) {
@@ -118,7 +108,6 @@ public final class CBRConfig {
                     case DEFAULT_MAX -> defaultMax = parseLimit(entry.value);
                     case REMOVE -> remove = parseBoolean(entry.value);
                     case LEGACY_REMOVE -> legacyRemove = parseBoolean(entry.value);
-                    case MANAGED -> managed = parseBoolean(entry.value);
                     default -> {
                         if (!key.endsWith(MAX_SUFFIX)) continue;
                         String name = key.substring(0, key.length() - MAX_SUFFIX.length());
@@ -133,7 +122,7 @@ public final class CBRConfig {
                 throw new IOException(path + ":" + (i + 1) + ": invalid " + key + " (" + e.getMessage() + ")", e);
             }
         }
-        return new Settings(defaultMax, remove != null ? remove : legacyRemove, managed, Map.copyOf(overrides));
+        return new Settings(defaultMax, remove != null ? remove : legacyRemove, Map.copyOf(overrides));
     }
 
     private static int parseLimit(String value) {
@@ -152,7 +141,7 @@ public final class CBRConfig {
         throw new IllegalArgumentException("expected true or false");
     }
 
-    private record Settings(int defaultMaxBots, boolean removeOnDisconnect, boolean managedBots, Map<UUID, Integer> overrides) {}
+    private record Settings(int defaultMaxBots, boolean removeOnDisconnect, Map<UUID, Integer> overrides) {}
 
     private record Entry(String key, String value, String comment) {
         static Entry parse(String line) {

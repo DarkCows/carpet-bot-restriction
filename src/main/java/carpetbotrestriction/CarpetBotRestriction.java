@@ -51,13 +51,6 @@ public class CarpetBotRestriction implements ModInitializer {
 							return saveConfig(context.getSource(), () -> config.setRemoveOnDisconnect(value),
 									"Set removeOnDisconnect to " + value);
 						})))
-				.then(configCommand("managedBots")
-					.then(argument("managedBots", BooleanArgument.bool())
-						.executes(context -> {
-							boolean value = BooleanArgument.getBool(context, "managedBots");
-							return saveConfig(context.getSource(), () -> config.setManagedBots(value),
-									"Set managedBots to " + value + " for new spawns.");
-						})))
 				.then(configCommand("player")
 					.then(argument("player", EntityArgument.player())
 						.then(literal("maxBots")
@@ -92,10 +85,6 @@ public class CarpetBotRestriction implements ModInitializer {
 	}
 
 	private static int listBots(CommandSourceStack source) {
-		if (!config.managedBots()) {
-			error(source, "Managed bots are disabled on this server.");
-			return 0;
-		}
 		BotRoster roster = BotRoster.get(source.getServer());
 		String denial = roster.spawnDenial(source);
 		if (denial != null) {

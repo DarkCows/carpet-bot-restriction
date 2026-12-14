@@ -26,14 +26,16 @@ public abstract class EntityPlayerMPFakeMixin {
     @WrapMethod(method = "createFake")
     private static boolean cbr$useManagedIdentity(String name, MinecraftServer server, Vec3 position, double yaw,
             double pitch, ResourceKey<Level> dimension, GameType gameType, boolean flying, Operation<Boolean> original) {
-        if (!CarpetBotRestriction.config().managedBots()) {
-            return original.call(name, server, position, yaw, pitch, dimension, gameType, flying);
-        }
+        var source = BotRoster.spawnSource();
         GameProfile profile;
         try {
+            if (!BotRoster.isManagedName(name)) {
+                String denial = BotRoster.ordinarySpawnDenial(source);
+                if (denial != null) throw new BotRoster.SpawnDenied(denial);
+                return original.call(name, server, position, yaw, pitch, dimension, gameType, flying);
+            }
             profile = BotRoster.get(server).claim(server, name);
         } catch (BotRoster.SpawnDenied denied) {
-            var source = BotRoster.spawnSource();
             if (source != null) throw denied;
             CarpetBotRestriction.LOGGER.warn("Blocked Carpet bot spawn: {}", denied.getMessage());
             return false;
